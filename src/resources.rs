@@ -6,6 +6,7 @@ use serde_json::json;
 use crate::relative_time::parse_relative_duration;
 
 const DATETIME_SCHEME: &str = "datetime://";
+const TIMEZONES_URI: &str = "datetime://timezones";
 const NOW_SUFFIX: &str = "/now";
 const NOW_OFFSET_SEPARATOR: &str = "/now/";
 
@@ -16,17 +17,22 @@ struct DateTimeResource<'a> {
 }
 
 pub fn list_resources() -> ListResourcesResult {
-    let resources = TZ_VARIANTS
-        .iter()
-        .map(|timezone| {
-            let timezone = timezone.name();
-            RawResource::new(format!("{DATETIME_SCHEME}{timezone}{NOW_SUFFIX}"), timezone)
-                .with_title(format!("Current time in {timezone}"))
-                .with_description(format!("The current local time for {timezone}."))
-                .with_mime_type("application/json")
-                .no_annotation()
-        })
-        .collect();
+    let mut resources = vec![
+        RawResource::new(TIMEZONES_URI, "timezones")
+            .with_title("IANA timezones")
+            .with_description("List all supported IANA timezone names.")
+            .with_mime_type("application/json")
+            .no_annotation(),
+    ];
+
+    resources.extend(TZ_VARIANTS.iter().map(|timezone| {
+        let timezone = timezone.name();
+        RawResource::new(format!("{DATETIME_SCHEME}{timezone}{NOW_SUFFIX}"), timezone)
+            .with_title(format!("Current time in {timezone}"))
+            .with_description(format!("The current local time for {timezone}."))
+            .with_mime_type("application/json")
+            .no_annotation()
+    }));
 
     ListResourcesResult {
         resources,
@@ -36,6 +42,13 @@ pub fn list_resources() -> ListResourcesResult {
 }
 
 pub fn read_resource(request: ReadResourceRequestParams) -> Result<ReadResourceResult, McpError> {
+    if request.uri == TIMEZONES_URI {
+        return Ok(ReadResourceResult::new(vec![
+            ResourceContents::text(timezones_json().to_string(), &request.uri)
+                .with_mime_type("application/json"),
+        ]));
+    }
+
     let datetime_resource = datetime_resource_from_uri(&request.uri).ok_or_else(|| {
         McpError::resource_not_found("resource_not_found", Some(json!({ "uri": request.uri })))
     })?;
@@ -132,6 +145,18 @@ fn percent_decode(value: &str) -> Option<String> {
     String::from_utf8(decoded).ok()
 }
 
+fn timezones_json() -> serde_json::Value {
+    let timezones = TZ_VARIANTS
+        .iter()
+        .map(|timezone| timezone.name())
+        .collect::<Vec<_>>();
+
+    json!({
+        "count": timezones.len(),
+        "timezones": timezones,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use chrono::Duration;
@@ -154,5 +179,13 @@ mod tests {
         assert_eq!(resource.timezone_name, "Europe/London");
         assert_eq!(resource.offset, Some(Duration::hours(-1)));
         assert_eq!(resource.offset_text.as_deref(), Some("-1 hour"));
+    }
+
+    #[test]
+    fn lists_timezones_resource() {
+        let contents = timezones_json();
+        let timezones = contents["timezones"].as_array().unwrap();
+
+        assert!(timezones.iter().any(|timezone| timezone == "Europe/London"));
     }
 }
